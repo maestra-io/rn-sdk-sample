@@ -6,11 +6,11 @@ To run the example application with functioning mobile push notifications (compl
     - MindboxNotificationServiceExtension
     - MindboxNotificationContentExtension
 
-   Tip: app group name template: group.cloud.Mindbox.<your_bundle_id>
+   Tip: app group name template: group.io.maestra.<your_bundle_id>
 
-2) Add your application to either Firebase or Huawei project and Get keys and configuring APNs for iOS
+2) Add your application to a Firebase project, get keys and configure APNs for iOS
 
-3) Copy the **google-services.json** file (for Firebase) or/and **agcconnect-services.json** file (for Huawei) into the app folder of your project
+3) Copy the **google-services.json** file into the app folder of your project
 
 4) Configure your endpoints in your admin site
 

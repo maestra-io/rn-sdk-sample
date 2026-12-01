@@ -1,14 +1,14 @@
 import UIKit
 import UserNotifications
 import UserNotificationsUI
-import MindboxNotifications
+import MaestraNotifications
 
 class NotificationViewController: UIViewController, UNNotificationContentExtension {
     
-  lazy var mindboxService: MindboxNotificationContentProtocol = MindboxNotificationService()
+  lazy var maestraService: MaestraNotificationContentProtocol = MaestraNotificationService()
 
   func didReceive(_ notification: UNNotification) {
-    mindboxService.didReceive(notification: notification, viewController: self, extensionContext: extensionContext)
+    maestraService.didReceive(notification: notification, viewController: self, extensionContext: extensionContext)
   }
 
 }

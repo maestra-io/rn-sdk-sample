@@ -11,7 +11,7 @@
 			<key>UNNotificationExtensionUserInteractionEnabled</key>
 			<string>0</string>
 			<key>UNNotificationExtensionCategory</key>
-			<string>MindBoxCategoryIdentifier</string>
+			<string>MaestraCategoryIdentifier</string>
 			<key>UNNotificationExtensionInitialContentSizeRatio</key>
 			<real>0.0001</real>
 		</dict>

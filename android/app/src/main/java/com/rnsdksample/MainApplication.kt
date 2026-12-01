@@ -11,10 +11,8 @@ import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
 import com.facebook.react.defaults.DefaultReactNativeHost
 import com.facebook.react.soloader.OpenSourceMergedSoMapping
 import com.facebook.soloader.SoLoader
-import cloud.mindbox.mindbox_firebase.MindboxFirebase
-import cloud.mindbox.mobile_sdk.Mindbox
-import cloud.mindbox.mobile_sdk.pushes.MindboxPushService
-import cloud.mindbox.mindbox_huawei.MindboxHuawei
+import io.maestra.maestra_firebase.MaestraFirebase
+import io.maestra.mobile_sdk.Maestra
 
 class MainApplication : Application(), ReactApplication {
 
@@ -40,7 +38,7 @@ class MainApplication : Application(), ReactApplication {
   override fun onCreate() {
     super.onCreate()
     SoLoader.init(this, OpenSourceMergedSoMapping)
-    Mindbox.initPushServices(this, listOf(MindboxHuawei))
+    Maestra.initPushServices(this, listOf(MaestraFirebase))
     if (BuildConfig.IS_NEW_ARCHITECTURE_ENABLED) {
       // If you opted-in for the New Architecture, we load the native entry point for this app.
       load()
