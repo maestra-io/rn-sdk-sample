@@ -1,4 +1,4 @@
-import MindboxSdk, { CopyPayloadInAppCallback, EmptyInAppCallback, InAppCallback, UrlInAppCallback } from 'mindbox-sdk'
+import MaestraSdk, { CopyPayloadInAppCallback, EmptyInAppCallback, InAppCallback, UrlInAppCallback } from 'maestra-sdk'
 
 export enum RegisterInappCallback {
   DEFAULT,
@@ -31,22 +31,22 @@ export const chooseInappCallback = (selectedInappCallback: RegisterInappCallback
     case RegisterInappCallback.CUSTOM:
       // Custom callback
       console.log('used custom callback')
-      MindboxSdk.registerInAppCallbacks([new TestCallback()])
+      MaestraSdk.registerInAppCallbacks([new TestCallback()])
       break
     case RegisterInappCallback.COPY_PAYLOAD:
       // Copy payload callback
       console.log('used copy_payload callback')
-      MindboxSdk.registerInAppCallbacks([new CopyPayloadInAppCallback()])
+      MaestraSdk.registerInAppCallbacks([new CopyPayloadInAppCallback()])
       break
     case RegisterInappCallback.EMPTY:
       // Empty callback
       console.log('used empty callback')
-      MindboxSdk.registerInAppCallbacks([new EmptyInAppCallback()])
+      MaestraSdk.registerInAppCallbacks([new EmptyInAppCallback()])
       break
     case RegisterInappCallback.URL:
       // URL callback
       // console.log('used URL callback')
-      MindboxSdk.registerInAppCallbacks([new UrlInAppCallback()])
+      MaestraSdk.registerInAppCallbacks([new UrlInAppCallback()])
       break
     default:
       // Unknown InAppCallback type, handle error

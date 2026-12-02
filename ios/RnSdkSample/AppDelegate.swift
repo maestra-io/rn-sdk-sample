@@ -3,8 +3,8 @@ import React
 import React_RCTAppDelegate
 import ReactAppDependencyProvider
 import UserNotifications
-import Mindbox
-import MindboxSdk
+import Maestra
+import MaestraSdk
 
 @main
 class AppDelegate: RCTAppDelegate, UNUserNotificationCenterDelegate {
@@ -22,7 +22,7 @@ class AppDelegate: RCTAppDelegate, UNUserNotificationCenterDelegate {
     
     // Register background tasks for iOS 13 and later, or set background fetch interval for earlier versions
     if #available(iOS 13.0, *) {
-        Mindbox.shared.registerBGTasks()
+        Maestra.shared.registerBGTasks()
       } else {
           UIApplication.shared.setMinimumBackgroundFetchInterval(UIApplication.backgroundFetchIntervalMinimum)
     }
@@ -34,7 +34,7 @@ class AppDelegate: RCTAppDelegate, UNUserNotificationCenterDelegate {
   }
   
   override func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-         Mindbox.shared.apnsTokenUpdate(deviceToken: deviceToken)
+         Maestra.shared.apnsTokenUpdate(deviceToken: deviceToken)
   }
   
   override func sourceURL(for bridge: RCTBridge) -> URL? {
@@ -42,14 +42,14 @@ class AppDelegate: RCTAppDelegate, UNUserNotificationCenterDelegate {
   }
   
   override func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable : Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
-         Mindbox.shared.application(application, performFetchWithCompletionHandler: completionHandler)
+         Maestra.shared.application(application, performFetchWithCompletionHandler: completionHandler)
   }
   
   func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-      Mindbox.shared.pushClicked(response: response)
-      Mindbox.shared.track(.push(response))
+      Maestra.shared.pushClicked(response: response)
+      Maestra.shared.track(.push(response))
       // Emitting event for further handling in JavaScript
-      MindboxJsDelivery.emitEvent(response)
+      MaestraJsDelivery.emitEvent(response)
       completionHandler()
   }
   

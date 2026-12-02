@@ -29,14 +29,15 @@ target 'RnSdkSample' do
     # An absolute path to your application root.
     :app_path => "#{Pod::Config.instance.installation_root}/.."
   )
-  pod 'Mindbox'
+  pod 'Maestra'
+  pod 'MaestraLogger'
 
 target 'MindboxNotificationServiceExtension' do
-     pod 'MindboxNotifications'
+     pod 'MaestraNotifications'
   end
 
 target 'MindboxNotificationContentExtension' do
-   pod 'MindboxNotifications'
+   pod 'MaestraNotifications'
   end
 
   post_install do |installer|

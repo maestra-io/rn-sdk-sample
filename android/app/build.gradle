@@ -2,7 +2,6 @@ apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
 apply plugin: 'com.google.gms.google-services'
-apply plugin: "com.huawei.agconnect"
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -114,14 +113,10 @@ dependencies {
     implementation("com.facebook.react:react-android")
 
     // Firebase push
-    implementation 'cloud.mindbox:mindbox-firebase'
+    implementation 'io.maestra:maestra-firebase:3.0.1'
     implementation platform('com.google.firebase:firebase-bom:29.3.1')
     implementation 'com.google.firebase:firebase-analytics-ktx'
     implementation 'com.google.firebase:firebase-messaging-ktx'
-
-    // Huawei push
-    implementation 'cloud.mindbox:mindbox-huawei'
-    implementation 'com.huawei.hms:push:6.13.0.300'
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

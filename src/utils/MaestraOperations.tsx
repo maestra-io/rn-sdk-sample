@@ -1,4 +1,4 @@
-import MindboxSdk, { LogLevel } from 'mindbox-sdk'
+import MaestraSdk, { LogLevel } from 'maestra-sdk'
 import Snackbar from 'react-native-snackbar'
 import { Alert } from 'react-native'
 
@@ -35,7 +35,7 @@ const requestRecoBodySync = {
 }
 
 const sendAsync = () => {
-  MindboxSdk.executeAsyncOperation({
+  MaestraSdk.executeAsyncOperation({
     operationSystemName: asyncViewProductOperationName,
     operationBody: requestProductOperationBodyAsync,
   })
@@ -43,7 +43,7 @@ const sendAsync = () => {
 }
 
 const sendSync = async () => {
-  MindboxSdk.executeSyncOperation({
+  MaestraSdk.executeSyncOperation({
     operationSystemName: syncRecoOperationName,
     operationBody: requestRecoBodySync,
     onSuccess: (data) => {

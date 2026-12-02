@@ -1,14 +1,14 @@
 package com.rnsdksample
 
 import android.util.Log
-import cloud.mindbox.mindbox_firebase.MindboxFirebase
-import cloud.mindbox.mobile_sdk.Mindbox
+import io.maestra.maestra_firebase.MaestraFirebase
+import io.maestra.mobile_sdk.Maestra
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
-class MindboxFirebaseMessagingService : FirebaseMessagingService() {
+class MaestraFirebaseMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
-        Mindbox.updatePushToken(applicationContext, token, MindboxFirebase)
+        Maestra.updatePushToken(applicationContext, token, MaestraFirebase)
     }
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -19,7 +19,7 @@ class MindboxFirebaseMessagingService : FirebaseMessagingService() {
         val pushSmallIcon = R.mipmap.ic_launcher
 
         // The method returns a boolean to allow for a fallback in handling push notifications
-        val messageWasHandled = Mindbox.handleRemoteMessage(
+        val messageWasHandled = Maestra.handleRemoteMessage(
             context = applicationContext,
             message = remoteMessage,
             activities = mapOf(),
@@ -30,7 +30,7 @@ class MindboxFirebaseMessagingService : FirebaseMessagingService() {
             channelDescription = channelDescription
         )
 
-        val mindboxMessage = MindboxFirebase.convertToMindboxRemoteMessage(remoteMessage)
+        val maestraMessage = MaestraFirebase.convertToMaestraRemoteMessage(remoteMessage)
 
         if (!messageWasHandled) {
             Log.d("PushNotification", "Received an unsupported or incorrect push notification.")

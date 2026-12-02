@@ -1,12 +1,12 @@
 import React, { useEffect, useCallback, useState } from 'react'
 import { SafeAreaView, StyleSheet, Text, View, Platform, Button } from 'react-native'
-import MindboxSdk, { LogLevel, CopyPayloadInAppCallback, EmptyInAppCallback, InAppCallback, UrlInAppCallback } from 'mindbox-sdk'
-import { sendSync, sendAsync } from '../utils/MindboxOperations'
+import MaestraSdk, { LogLevel, CopyPayloadInAppCallback, EmptyInAppCallback, InAppCallback, UrlInAppCallback } from 'maestra-sdk'
+import { sendSync, sendAsync } from '../utils/MaestraOperations'
 import { requestNotificationPermission } from '../utils/RequestPermission'
 import PushNotificationScreen  from '../screens/PushNotificationScreen'
 import { useNavigation } from '@react-navigation/native'
 import { chooseInappCallback, RegisterInappCallback } from '../utils/InAppCallbacks'
-import { RootStackParamList } from '../types';
+import { RootStackParamList } from '../types/types';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack'
 
 const configuration = {
@@ -21,7 +21,7 @@ const configuration = {
 type HomeScreenNavigationProp = NativeStackNavigationProp<RootStackParamList, 'Home'>;
 
 const HomeScreen = () => {
-  const navigation = useNavigation()
+  const navigation = useNavigation<HomeScreenNavigationProp>()
   const [deviceUUID, setDeviceUUID] = useState('Empty')
   const [token, setToken] = useState('Empty')
   const [pushData, setPushData] = useState<{ pushUrl: string | null; pushPayload: string | null }>({
@@ -32,7 +32,7 @@ const HomeScreen = () => {
 
   const appInitializationCallback = useCallback(async () => {
     try {
-      await MindboxSdk.initialize(configuration)
+      await MaestraSdk.initialize(configuration)
     } catch (error) {
       console.log(error)
     }
@@ -41,10 +41,10 @@ const HomeScreen = () => {
   useEffect(() => {
     requestNotificationPermission()
     appInitializationCallback()
-    MindboxSdk.setLogLevel(LogLevel.VERBOSE)
-    MindboxSdk.getDeviceUUID(setDeviceUUID)
-    MindboxSdk.getTokens(setToken)
-    MindboxSdk.getSdkVersion((version) => {
+    MaestraSdk.setLogLevel(LogLevel.VERBOSE)
+    MaestraSdk.getDeviceUUID(setDeviceUUID)
+    MaestraSdk.getTokens(setToken)
+    MaestraSdk.getSdkVersion((version) => {
       setSdkVersion(version)
     })
     chooseInappCallback(RegisterInappCallback.DEFAULT)
@@ -70,7 +70,7 @@ const HomeScreen = () => {
   )
 
   useEffect(() => {
-    MindboxSdk.onPushClickReceived(getPushData)
+    MaestraSdk.onPushClickReceived(getPushData)
   }, [getPushData])
 
   const handleSendAsyncPress = () => {

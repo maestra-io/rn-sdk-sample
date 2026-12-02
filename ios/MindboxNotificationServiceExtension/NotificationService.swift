@@ -1,17 +1,17 @@
 import UserNotifications
-import MindboxNotifications
+import MaestraNotifications
 
 class NotificationService: UNNotificationServiceExtension {
 
-  lazy var mindboxService: MindboxNotificationServiceProtocol = MindboxNotificationService()
+  lazy var maestraService: MaestraNotificationServiceProtocol = MaestraNotificationService()
 
   override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
-    mindboxService.didReceive(request, withContentHandler: contentHandler)
+    maestraService.didReceive(request, withContentHandler: contentHandler)
   }
 
   override func serviceExtensionTimeWillExpire() {
     // Called just before the extension will be terminated by the system.
     // Use this as an opportunity to deliver your "best attempt" at modified content, otherwise the original push payload will be used.
-    mindboxService.serviceExtensionTimeWillExpire()
+    maestraService.serviceExtensionTimeWillExpire()
   }
 }
