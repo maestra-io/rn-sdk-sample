@@ -1,5 +1,5 @@
 # Security scan (gitleaks, trivy, opengrep), self-contained in this repo: the reusable
-# security-scan.yml of maestra-io/github-actions at bfdebb023aceaa983dd462bf884e621214a56a8c
+# security-scan.yml of the org's shared github-actions repository at bfdebb023aceaa983dd462bf884e621214a56a8c
 # ported here with its scripts and central gitleaks config (.github/security-scan/, unchanged
 # copies), so this public repository calls no workflow of a private one. Same tools, versions,
 # sha256 pins, rule sets, flags and failure conditions. Two differences: every job runs on a
@@ -260,7 +260,7 @@ jobs:
       - name: manifest.json
         env:
           NEEDS: ${{ toJSON(needs) }}
-          # The maestra-io/github-actions commit the scan was ported from (.github/security-scan/).
+          # The commit of the org's shared github-actions repository the scan was ported from (.github/security-scan/).
           REF_INPUT: bfdebb023aceaa983dd462bf884e621214a56a8c
         run: |
           set -euo pipefail
