@@ -1,7 +1,20 @@
-# Security scan (gitleaks, trivy, opengrep) through the reusable workflow of
-# maestra-io/github-actions. PR only, by Igor's decision 17.11.2026 (issues-maestra#1649): a PR
-# fails only on findings it introduces; no schedule. workflow_dispatch runs the full scan by hand.
-# Accepted findings: .gitleaksignore / gitleaks:allow, .trivyignore, nosemgrep.
+# Security scan (gitleaks, trivy, opengrep), self-contained in this repo: the reusable
+# security-scan.yml of maestra-io/github-actions at bfdebb023aceaa983dd462bf884e621214a56a8c
+# ported here with its scripts and central gitleaks config (.github/security-scan/, unchanged
+# copies), so this public repository calls no workflow of a private one. Same tools, versions,
+# sha256 pins, rule sets, flags and failure conditions. Two differences: every job runs on a
+# GitHub-hosted runner, and the binaries and trivy DBs come from their public upstream
+# (GitHub Releases under the same sha256, trivy's default DB repositories) instead of nora.
+#
+#   pull_request       fails only on findings the PR INTRODUCES (.github/security-scan/pr-scan.sh):
+#                      gitleaks over the PR's commits, opengrep --baseline-commit HEAD^1, trivy fs
+#                      of head minus trivy fs of base. No report artifact.
+#   workflow_dispatch  full scan of the tree: gitleaks git (last 50 commits) + dir, trivy fs
+#                      HIGH,CRITICAL, opengrep ERROR with the semgrep-rules security rules; the
+#                      redacted `security-scan-report` artifact (7 days) for the SOC board.
+#
+# Accepted findings: .gitleaksignore / gitleaks:allow, .trivyignore, nosemgrep. Check names
+# stay `scan / gitleaks`, `scan / trivy`, `scan / opengrep`, `scan / report`.
 name: security-scan
 
 on:
@@ -10,8 +23,276 @@ on:
 
 permissions:
   contents: read
-  id-token: write # nora OIDC token for the scanner downloads
 
 jobs:
-  scan:
-    uses: maestra-io/github-actions/.github/workflows/security-scan.yml@main
+  gitleaks:
+    name: scan / gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      config: ${{ steps.install.outputs.config }}
+      version: ${{ steps.install.outputs.version }}
+      started: ${{ steps.install.outputs.started }}
+      finished: ${{ steps.report.outputs.finished }}
+    env:
+      # renovate: datasource=github-releases depName=gitleaks/gitleaks
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        id: install
+        run: |
+          set -euo pipefail
+          tgz="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${tgz}" | sha256sum -c -
+          tar -xzf "$tgz" -C "$RUNNER_TEMP" gitleaks
+          # The config and the scripts leave the tree, or `gitleaks dir` would scan them too.
+          cp .github/security-scan/{gitleaks.toml,report.py,pr-scan.sh,pr-diff.py} "$RUNNER_TEMP/"
+          rm -rf .github/security-scan
+          { echo "config=$(git rev-parse HEAD)"; echo "version=$GITLEAKS_VERSION"; echo "started=$(date -u +%FT%TZ)"; } >> "$GITHUB_OUTPUT"
+      - name: gitleaks git over the PR's commits (PR mode)
+        if: ${{ github.event_name == 'pull_request' }}
+        run: GITLEAKS="$RUNNER_TEMP/gitleaks" GITLEAKS_CONFIG="$RUNNER_TEMP/gitleaks.toml" bash "$RUNNER_TEMP/pr-scan.sh" gitleaks
+      - name: gitleaks git (last 50 commits) and dir (whole tree)
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          rc=0
+          mkdir -p "$RUNNER_TEMP/report"
+          "$RUNNER_TEMP/gitleaks" git --no-banner --config "$RUNNER_TEMP/gitleaks.toml" \
+            --log-opts=--max-count=50 --redact=100 --verbose --exit-code 1 \
+            --report-format json --report-path "$RUNNER_TEMP/gitleaks-git.raw.json" . || rc=1
+          "$RUNNER_TEMP/gitleaks" dir --no-banner --config "$RUNNER_TEMP/gitleaks.toml" \
+            --redact=100 --verbose --exit-code 1 \
+            --report-format json --report-path "$RUNNER_TEMP/gitleaks-dir.raw.json" . || rc=1
+          exit "$rc"
+      - name: Report (redacted, checked against the raw values)
+        id: report
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name != 'pull_request' }}
+        run: |
+          set -euo pipefail
+          echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          r="$RUNNER_TEMP/report"
+          for m in git dir; do
+            python3 "$RUNNER_TEMP/report.py" gitleaks "$RUNNER_TEMP/gitleaks-$m.raw.json" "$r/gitleaks-$m.json"
+          done
+          # The same scans unredacted, to files that stay on this runner: the check fails when
+          # one of their secret values appears anywhere in the reports. Nothing is printed.
+          umask 077
+          "$RUNNER_TEMP/gitleaks" git --no-banner --config "$RUNNER_TEMP/gitleaks.toml" --log-opts=--max-count=50 \
+            --log-level error --exit-code 0 --report-format json --report-path "$RUNNER_TEMP/unredacted-git.json" . >/dev/null 2>&1
+          "$RUNNER_TEMP/gitleaks" dir --no-banner --config "$RUNNER_TEMP/gitleaks.toml" \
+            --log-level error --exit-code 0 --report-format json --report-path "$RUNNER_TEMP/unredacted-dir.json" . >/dev/null 2>&1
+          rc=0
+          python3 "$RUNNER_TEMP/report.py" check "$r" "$RUNNER_TEMP/unredacted-git.json" "$RUNNER_TEMP/unredacted-dir.json" || rc=1
+          shred -u "$RUNNER_TEMP"/unredacted-*.json "$RUNNER_TEMP"/gitleaks-*.raw.json
+          exit "$rc"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() && steps.report.outcome == 'success' && github.event_name != 'pull_request' }}
+        with:
+          name: security-scan-part-gitleaks
+          path: ${{ runner.temp }}/report/
+          retention-days: 1
+          if-no-files-found: error
+
+  trivy:
+    name: scan / trivy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      db: ${{ steps.report.outputs.db }}
+      version: ${{ steps.install.outputs.version }}
+      started: ${{ steps.install.outputs.started }}
+      finished: ${{ steps.report.outputs.finished }}
+    env:
+      # renovate: datasource=github-releases depName=aquasecurity/trivy
+      TRIVY_VERSION: "0.75.0"
+      TRIVY_SHA256: c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f
+      TRIVY_DISABLE_VEX_NOTICE: "true"
+      TRIVY_SKIP_VERSION_CHECK: "true"
+      # trivy's --timeout also bounds its own DB download (from its default repositories,
+      # mirror.gcr.io with ghcr.io as the fallback).
+      TRIVY_TIMEOUT: 10m
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # PR mode compares with the base, the merge commit's first parent
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          persist-credentials: false
+      - name: Install trivy
+        id: install
+        run: |
+          set -euo pipefail
+          tgz="$RUNNER_TEMP/trivy.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$tgz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  ${tgz}" | sha256sum -c -
+          tar -xzf "$tgz" -C "$RUNNER_TEMP" trivy
+          echo "TRIVY_CACHE_DIR=$RUNNER_TEMP/trivy-cache" >> "$GITHUB_ENV"
+          # The scripts leave the tree, as the scanned tree held none of them before the port.
+          cp .github/security-scan/{report.py,pr-scan.sh,pr-diff.py} "$RUNNER_TEMP/"
+          rm -rf .github/security-scan
+          { echo "version=$TRIVY_VERSION"; echo "started=$(date -u +%FT%TZ)"; } >> "$GITHUB_OUTPUT"
+      # One scan: the JSON goes to a file, the table to the log (trivy convert), exit code as before.
+      - name: trivy fs, findings not on the base (PR mode)
+        if: ${{ github.event_name == 'pull_request' }}
+        run: TRIVY="$RUNNER_TEMP/trivy" bash "$RUNNER_TEMP/pr-scan.sh" trivy
+      - name: trivy fs (HIGH, CRITICAL)
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          rc=0
+          "$RUNNER_TEMP/trivy" fs --severity HIGH,CRITICAL --exit-code 1 \
+            --format json --output "$RUNNER_TEMP/trivy.raw.json" . || rc=$?
+          if [ -s "$RUNNER_TEMP/trivy.raw.json" ]; then
+            "$RUNNER_TEMP/trivy" convert --format table "$RUNNER_TEMP/trivy.raw.json" || echo "::warning::trivy convert failed"
+          fi
+          exit "$rc"
+      # A report that cannot be written leaves the job's result to the scan; SOC shows the
+      # missing report as "scan not reporting".
+      - name: Report
+        id: report
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name != 'pull_request' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          echo "db=$("$RUNNER_TEMP/trivy" version --format json | jq -c '.VulnerabilityDB | {Version, UpdatedAt}')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/report"
+          python3 "$RUNNER_TEMP/report.py" trivy "$RUNNER_TEMP/trivy.raw.json" "$RUNNER_TEMP/report/trivy.json"
+          python3 "$RUNNER_TEMP/report.py" check "$RUNNER_TEMP/report"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() && steps.report.outcome == 'success' && github.event_name != 'pull_request' }}
+        with:
+          name: security-scan-part-trivy
+          path: ${{ runner.temp }}/report/
+          retention-days: 1
+          if-no-files-found: error
+
+  opengrep:
+    name: scan / opengrep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      rules: ${{ steps.install.outputs.rules }}
+      version: ${{ steps.install.outputs.version }}
+      started: ${{ steps.install.outputs.started }}
+      finished: ${{ steps.report.outputs.finished }}
+    env:
+      # renovate: datasource=github-releases depName=opengrep/opengrep
+      OPENGREP_VERSION: "1.33.1"
+      OPENGREP_SHA256: 46e8133cc490f9f50518061590ce2f6be5a08afaeda034471c0ceda4b3899808
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # PR mode compares with the base, the merge commit's first parent
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: semgrep/semgrep-rules
+          ref: release
+          path: .semgrep-rules
+          persist-credentials: false
+      - name: Install opengrep, select the security rules
+        id: install
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNNER_TEMP/opengrep" \
+            "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_x86"
+          echo "${OPENGREP_SHA256}  $RUNNER_TEMP/opengrep" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/opengrep"
+          # The rules and the scripts leave the tree, or the scan would read them as code.
+          cp .github/security-scan/{report.py,pr-scan.sh,pr-diff.py,rules-bundle.py} "$RUNNER_TEMP/"
+          rm -rf .github/security-scan
+          mv .semgrep-rules "$RUNNER_TEMP/semgrep-rules"
+          cd "$RUNNER_TEMP/semgrep-rules"
+          echo "semgrep-rules $(git rev-parse HEAD)"
+          { echo "rules=$(git rev-parse HEAD)"; echo "version=$OPENGREP_VERSION"; echo "started=$(date -u +%FT%TZ)"; } >> "$GITHUB_OUTPUT"
+          rm -rf .git .github scripts stats libsonnet trusted_python
+          find . -type f ! -name '*.yaml' -delete
+          find . -name '*.yaml' ! -exec grep -qE '^[[:space:]]+category:[[:space:]]*security[[:space:]]*$' {} \; -delete
+          find . -path '*/secrets/*' -delete
+          find . -type d -empty -delete
+          echo "$(find . -name '*.yaml' | wc -l) rule files"
+          # One rule file per directory (load time), a unique id for every rule (opengrep
+          # runs one rule per id): .github/security-scan/rules-bundle.py.
+          python3 "$RUNNER_TEMP/rules-bundle.py" . "$RUNNER_TEMP/semgrep-rules-bundle"
+      - name: opengrep scan (ERROR) of the PR's changes, base matches dropped (PR mode)
+        if: ${{ github.event_name == 'pull_request' }}
+        run: OPENGREP="$RUNNER_TEMP/opengrep" OPENGREP_RULES="$RUNNER_TEMP/semgrep-rules-bundle" bash "$RUNNER_TEMP/pr-scan.sh" opengrep
+      - name: opengrep scan (ERROR)
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          "$RUNNER_TEMP/opengrep" scan --config "$RUNNER_TEMP/semgrep-rules-bundle" --severity=ERROR \
+            --taint-intrafile --no-rewrite-rule-ids --error --json-output="$RUNNER_TEMP/opengrep.raw.json" .
+      - name: Report
+        id: report
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name != 'pull_request' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/report"
+          python3 "$RUNNER_TEMP/report.py" opengrep "$RUNNER_TEMP/opengrep.raw.json" "$RUNNER_TEMP/report/opengrep.json"
+          python3 "$RUNNER_TEMP/report.py" check "$RUNNER_TEMP/report"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() && steps.report.outcome == 'success' && github.event_name != 'pull_request' }}
+        with:
+          name: security-scan-part-opengrep
+          path: ${{ runner.temp }}/report/
+          retention-days: 1
+          if-no-files-found: error
+
+  # One artifact per run: the three parts + manifest.json, merged (the parts are deleted).
+  # Full mode only: nothing reads a PR run's report.
+  report:
+    name: scan / report
+    needs: [gitleaks, trivy, opengrep]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: manifest.json
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # The maestra-io/github-actions commit the scan was ported from (.github/security-scan/).
+          REF_INPUT: bfdebb023aceaa983dd462bf884e621214a56a8c
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/manifest"
+          jq -n --argjson needs "$NEEDS" '{
+              schema: 1,
+              repository: env.GITHUB_REPOSITORY, sha: env.GITHUB_SHA, ref: env.GITHUB_REF,
+              branch: env.GITHUB_REF_NAME, event: env.GITHUB_EVENT_NAME,
+              run_id: (env.GITHUB_RUN_ID | tonumber), run_attempt: (env.GITHUB_RUN_ATTEMPT | tonumber),
+              workflow_ref: env.GITHUB_WORKFLOW_REF, github_actions_ref: env.REF_INPUT,
+              finished: (now | todate),
+              tools: {
+                gitleaks: {version: $needs.gitleaks.outputs.version, config: $needs.gitleaks.outputs.config,
+                           started: $needs.gitleaks.outputs.started, finished: $needs.gitleaks.outputs.finished,
+                           result: $needs.gitleaks.result, reports: ["gitleaks-git.json", "gitleaks-dir.json"]},
+                trivy: {version: $needs.trivy.outputs.version, db: ($needs.trivy.outputs.db | try fromjson catch null),
+                        started: $needs.trivy.outputs.started, finished: $needs.trivy.outputs.finished,
+                        result: $needs.trivy.result, reports: ["trivy.json"]},
+                opengrep: {version: $needs.opengrep.outputs.version, rules: ("semgrep/semgrep-rules@" + ($needs.opengrep.outputs.rules // "")),
+                           started: $needs.opengrep.outputs.started, finished: $needs.opengrep.outputs.finished,
+                           result: $needs.opengrep.result, reports: ["opengrep.json"]}
+              }
+            }' > "$RUNNER_TEMP/manifest/manifest.json"
+          cat "$RUNNER_TEMP/manifest/manifest.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: security-scan-part-manifest
+          path: ${{ runner.temp }}/manifest/
+          retention-days: 1
+      - uses: actions/upload-artifact/merge@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: security-scan-report
+          pattern: security-scan-part-*
+          delete-merged: true
+          retention-days: 7

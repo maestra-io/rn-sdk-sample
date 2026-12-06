@@ -1,16 +1,115 @@
-# Secret scan of the pull request's commits with gitleaks: the org-wide reusable
-# workflow of maestra-io/github-actions (official gitleaks/gitleaks-action, central
-# config). Check name: `gitleaks / gitleaks`. maestra-io/issues-maestra#1568
+# Secret scan of the pull request's commits with the gitleaks CLI, plus the `actions pinned`
+# check, self-contained in this repo: the reusable gitleaks.yml of maestra-io/github-actions at
+# bfdebb023aceaa983dd462bf884e621214a56a8c ported here (central config copied unchanged to
+# .github/security-scan/gitleaks.toml), so this public repository calls no workflow of a
+# private one. Same gitleaks and pinact releases and sha256 pins (from GitHub Releases, as the
+# reusable workflow already fetched them for this repo), same range, flags and failure
+# conditions; every job runs on a GitHub-hosted runner. Check names stay `gitleaks / gitleaks`
+# (required by the ruleset) and `gitleaks / actions pinned`. maestra-io/issues-maestra#1568
+#
+# gitleaks: `gitleaks git --log-opts="--no-merges --first-parent HEAD^1..HEAD^2"` of the merge
+# commit GitHub checks out (HEAD^1 = base, HEAD^2 = PR head). Red on a finding: an annotation
+# on the file and line and a job summary with the fingerprints, the secret always redacted.
+# A single accepted finding goes to `.gitleaksignore`, one fingerprint per line.
+#
+# actions pinned: fails when a line the PR adds or changes references an action by a tag or
+# branch instead of a full commit SHA (`pinact run --check` on the PR diff only). Reusable
+# workflows (`.../.github/workflows/x.yml@ref`) are exempt.
 name: gitleaks
 
 on: pull_request
 
 permissions:
   contents: read
-  pull-requests: write # the PR's commit list, and a review comment per finding
 
 jobs:
   gitleaks:
-    uses: maestra-io/github-actions/.github/workflows/gitleaks.yml@main
-    secrets:
-      GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+    name: gitleaks / gitleaks
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      # sha256 of gitleaks_<GITLEAKS_VERSION>_linux_x64.tar.gz (the release's checksums.txt).
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      # Full history: the scanned range starts at the parent of the PR's first commit.
+      # No token left in git config.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (sha256-pinned)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      - name: gitleaks over the PR's commits
+        env:
+          GITLEAKS: ${{ runner.temp }}/gitleaks
+          GITLEAKS_TOML: .github/security-scan/gitleaks.toml
+        run: |
+          set -euo pipefail
+          # gitleaks exits 0 on a range git cannot resolve: resolve it first.
+          if ! base=$(git rev-parse --verify -q 'HEAD^1') || ! head=$(git rev-parse --verify -q 'HEAD^2'); then
+            echo "::error::HEAD is not the PR's merge commit"; exit 1
+          fi
+          n=$(git rev-list --count --no-merges --first-parent "${base}..${head}")
+          echo "scanning ${n} first-parent non-merge commits of ${base}..${head}"
+          report=$(mktemp)
+          rc=0
+          "$GITLEAKS" git . --no-banner --config "$GITLEAKS_TOML" \
+            --log-opts="--no-merges --first-parent ${base}..${head}" \
+            --redact=100 --verbose --exit-code 2 --report-format json --report-path "$report" || rc=$?
+          [ "$rc" -ne 0 ] || exit 0
+          [ "$rc" -eq 2 ] || { echo "::error::gitleaks failed (exit $rc)"; exit "$rc"; }
+          # Rule, place and fingerprint only: no Secret, Match or author field is printed.
+          jq -r 'def esc: gsub("%";"%25") | gsub("\r";"%0D") | gsub("\n";"%0A"); def prop: esc | gsub(":";"%3A") | gsub(",";"%2C");
+            .[] | "::error file=\(.File | prop),line=\(.StartLine),title=gitleaks \(.RuleID | prop)::Secret in commit \(.Commit). A real one: rotate it now. A false positive: add to .gitleaksignore: \(.Fingerprint | esc)"' "$report"
+          {
+            echo "### gitleaks: secrets in this PR's commits"
+            echo 'Rotate a real secret now: removing the line does not remove it from the commit. Fingerprints for .gitleaksignore (false positives only):'
+            echo '```'
+            jq -r '.[].Fingerprint | gsub("[\r\n`]";"?")' "$report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+  actions-pinned:
+    name: gitleaks / actions pinned
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PINACT_VERSION: 5.0.1
+      PINACT_SHA256: 12500c0fff5db94a0155e2e76ed959d1dc0e899056ee168d8fb7b4840e7c04f0
+    steps:
+      # The test merge commit and its first parent, the base branch tip (HEAD^1).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: pinact --check (lines this PR changes)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNNER_TEMP/pinact.tar.gz" \
+            "https://github.com/suzuki-shunsuke/pinact/releases/download/v${PINACT_VERSION}/pinact_linux_amd64.tar.gz"
+          echo "${PINACT_SHA256}  $RUNNER_TEMP/pinact.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/pinact.tar.gz" -C "$RUNNER_TEMP" pinact
+          cat > "$RUNNER_TEMP/pinact.yaml" <<'YAML'
+          version: 3
+          rules:
+            - ignore: true
+              conditions:
+                - expr: ActionName contains "/.github/workflows/"
+                - expr: ActionVersion matches "^[0-9a-f]{40}$"
+          YAML
+          git diff HEAD^1 HEAD > "$RUNNER_TEMP/pr.diff"
+          # --no-api: a syntactic check, no token needed. Any 40-hex SHA passes (the second
+          # rule), whatever its comment says.
+          if ! "$RUNNER_TEMP/pinact" run --fix=false --no-api -c "$RUNNER_TEMP/pinact.yaml" --diff-file "$RUNNER_TEMP/pr.diff"; then
+            echo "::error::an action this PR adds or changes is not pinned to a full commit SHA. Run \`pinact run\` locally and commit the result."
+            exit 1
+          fi
