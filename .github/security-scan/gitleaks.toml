@@ -94,10 +94,10 @@ regexTarget = "secret"
 regexes = ['''^wc[A-Za-z0-9]M[A-Za-z0-9+/]''']
 
 [[allowlists]]
-description = "curl -u with shell or Helm-templated variable references ($VAR / $${VAR}) carries no literal credential"
-targetRules = ["curl-auth-user", "curl-auth-header"]
+description = "curl -u whose user AND password are both shell or Helm-templated variable references (${VAR} / $${VAR}) carries no literal credential"
+targetRules = ["curl-auth-user"]
 regexTarget = "match"
-regexes = ['''-u\s*"?\$\$?\{''']
+regexes = ['''-u\s*"?\$\$?\{[^}"\s]+\}:\$\$?\{[^}"\s]+\}"?(["'\s]|$)''']
 
 [[allowlists]]
 description = "sortKey in TypeScript prop declarations is a type name or column identifier, not a secret"
