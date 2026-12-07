@@ -90,7 +90,8 @@ def norm_lines(root, path):
 PARSE_ERRORS = {"Lexical error", "Syntax error", "Other syntax error", "AST builder error", "PartialParsing"}
 
 
-HEREDOC = re.compile(rb"<<(-?)[ \t]*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# The whole delimiter word: one this does not read in full (EOF-DATA) is counted as unparsed.
+HEREDOC = re.compile(rb"<<(-?)[ \t]*([\"']?)([A-Za-z_][A-Za-z0-9_]*)\2(?!\S)")
 
 
 def instructions(raw):
@@ -182,8 +183,17 @@ def opengrep_new(diff_path, full_path, base_root, head_root="."):
 
 
 def new_findings(base, head):
-    old = {k for k, _ in base}
-    return [(k, text) for k, text in head if k not in old]
+    """Head findings beyond the base's count of the same key: a second copy of a base finding is new."""
+    left = {}
+    for k, _ in base:
+        left[k] = left.get(k, 0) + 1
+    new = []
+    for k, text in head:
+        if left.get(k, 0) > 0:
+            left[k] -= 1
+        else:
+            new.append((k, text))
+    return new
 
 
 def main(argv):
@@ -233,6 +243,8 @@ def self_test():
     assert main(["trivy", base, same]) == 0
     assert main(["trivy", base, newcve]) == 1
     assert main(["trivy", base, newsecret]) == 1
+    twice = put("twice.json", doc([("pyyaml", "5.3.1", "CVE-2020-14343")], [("aws-access-key-id", "key = ****", 3), ("aws-access-key-id", "key = ****", 3)]))
+    assert main(["trivy", base, twice]) == 1  # a second copy of the base's secret is new
     assert main(["trivy", empty, newcve]) == 1
     assert main(["any", empty]) == 1 and main(["any", base]) == 0
     import subprocess
@@ -295,6 +307,7 @@ def self_test():
             ("continued-blank", 'FROM a\nRUN x,rw \\\n\n# c\nCMD ["x"]\n', 'FROM a\nRUN y\nCMD ["x"]\n', 3),
             ("escape", '# escape=`\nFROM a\nRUN x,rw `\nCMD ["x"]\n', '# escape=`\nFROM a\nRUN y\nCMD ["x"]\n', 4),
             ("heredoc-space", 'FROM a\nRUN x,rw\nCOPY << EOF /t\nCMD ["x"]\nEOF\n', 'FROM a\nRUN y\nCMD ["x"]\n', 3),
+            ("heredoc-word", 'FROM a\nRUN x,rw\nCOPY <<EOF-DATA /t\nEOF\nCMD ["x"]\nEOF-DATA\n', 'FROM a\nRUN y\nCMD ["x"]\n', 3),
             ("heredoc-indent", 'FROM a\nRUN x,rw\nCOPY <<EOF /t\n EOF\nCMD ["x"]\nEOF\n', 'FROM a\nRUN y\nCMD ["x"]\n', 3),
             ("heredoc-dash", 'FROM a\nRUN x,rw\nCOPY <<-EOF /t\n\tEOF\nCMD ["x"]\n', 'FROM a\nRUN y\nCMD ["x"]\n', 3),
             ("same", 'FROM a\nUSER app\nRUN x,rw\nCMD ["x"]\n', 'FROM a\nUSER app\nRUN y,rw\nCMD ["x"]\n', 4)):

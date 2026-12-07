@@ -87,8 +87,11 @@ opengrep)
   exit "$rc" ;;
 
 trivy)
-  # --config /dev/null: no trivy.yaml of the PR (or of the base) sets the options of either scan.
-  "${TRIVY:?}" fs --config /dev/null --severity HIGH,CRITICAL --exit-code 0 --format json --output "$OUT/trivy-head.json" . \
+  # No trivy.yaml or trivy-secret.yaml of the PR (or of the base) sets the options or the secret
+  # rules of either scan: an empty config, and a secret config path that does not exist (trivy then
+  # uses its built-in rules; /dev/null would fail to decode).
+  nocfg=(--config /dev/null --secret-config /nonexistent/trivy-secret.yaml)
+  "${TRIVY:?}" fs "${nocfg[@]}" --severity HIGH,CRITICAL --exit-code 0 --format json --output "$OUT/trivy-head.json" . \
     || { echo "pr-scan: trivy fs of the head failed" >&2; exit 2; }
   rc=0; python3 "$here/pr-diff.py" any "$OUT/trivy-head.json" || rc=$?
   case $rc in
@@ -100,7 +103,7 @@ trivy)
   git worktree add -q --detach "$wt" "$base" || { echo "pr-scan: cannot check out the base" >&2; exit 2; }
   trap 'git worktree remove --force "$wt"' EXIT
   # The vulnerability DB is the head scan's; the Java DB is left to trivy (the head may have no JAR).
-  ( cd "$wt" && "$TRIVY" fs --config /dev/null --severity HIGH,CRITICAL --exit-code 0 --skip-db-update \
+  ( cd "$wt" && "$TRIVY" fs "${nocfg[@]}" --severity HIGH,CRITICAL --exit-code 0 --skip-db-update \
       --format json --output "$OUT/trivy-base.json" . ) || { echo "pr-scan: trivy fs of the base failed" >&2; exit 2; }
   rc=0; python3 "$here/pr-diff.py" trivy "$OUT/trivy-base.json" "$OUT/trivy-head.json" "$wt" . || rc=$?
   exit "$rc" ;;
