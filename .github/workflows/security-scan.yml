@@ -75,14 +75,20 @@ jobs:
           mkdir -p "$RUNNER_TEMP/report"
           # No --verbose: it prints each finding's line with only that finding's secret redacted
           # (another secret on the same line would show). Rule, place and fingerprint only.
-          "$RUNNER_TEMP/gitleaks" git --no-banner --config "$RUNNER_TEMP/gitleaks.toml" \
-            --log-opts=--max-count=50 --redact=100 --exit-code 1 \
-            --report-format json --report-path "$RUNNER_TEMP/gitleaks-git.raw.json" . || rc=1
-          "$RUNNER_TEMP/gitleaks" dir --no-banner --config "$RUNNER_TEMP/gitleaks.toml" \
-            --redact=100 --exit-code 1 \
-            --report-format json --report-path "$RUNNER_TEMP/gitleaks-dir.raw.json" . || rc=1
+          # Exit 3 = findings; gitleaks itself exits 1 when it cannot scan, and its report of an
+          # incomplete scan is dropped (SOC then shows that report as missing).
           for m in git dir; do
-            jq -r --arg m "$m" '.[] | "::error::gitleaks \($m): \(.RuleID) \(.File):\(.StartLine) \(.Commit // "") \(.Fingerprint)" | gsub("[\r\n]"; " ")' "$RUNNER_TEMP/gitleaks-$m.raw.json" || rc=1
+            opts=(); [ "$m" = dir ] || opts=(--log-opts=--max-count=50)
+            e=0
+            "$RUNNER_TEMP/gitleaks" "$m" --no-banner --config "$RUNNER_TEMP/gitleaks.toml" "${opts[@]}" \
+              --redact=100 --exit-code 3 --report-format json --report-path "$RUNNER_TEMP/gitleaks-$m.raw.json" . || e=$?
+            case $e in
+              0) ;;
+              3) rc=1
+                 jq -r --arg m "$m" '.[] | "::error::gitleaks \($m): \(.RuleID) \(.File):\(.StartLine) \(.Commit // "") \(.Fingerprint)" | gsub("[\r\n]"; " ")' "$RUNNER_TEMP/gitleaks-$m.raw.json" || rc=1 ;;
+              *) rc=1; echo "::error::gitleaks $m did not complete (exit $e): no report of it"
+                 rm -f "$RUNNER_TEMP/gitleaks-$m.raw.json" ;;
+            esac
           done
           exit "$rc"
       - name: Report (redacted, checked against the raw values)
@@ -92,7 +98,10 @@ jobs:
           set -euo pipefail
           echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
           r="$RUNNER_TEMP/report"
+          # The unredacted reports never outlive this step, whatever fails in it.
+          trap 'shred -u "$RUNNER_TEMP"/unredacted-*.json "$RUNNER_TEMP"/gitleaks-*.raw.json 2>/dev/null || true' EXIT
           for m in git dir; do
+            [ -f "$RUNNER_TEMP/gitleaks-$m.raw.json" ] || { echo "gitleaks $m did not complete: no report of it"; continue; }
             python3 "$RUNNER_TEMP/report.py" gitleaks "$RUNNER_TEMP/gitleaks-$m.raw.json" "$r/gitleaks-$m.json"
           done
           # The same scans unredacted, to files that stay on this runner: the check fails when
@@ -102,16 +111,14 @@ jobs:
             --log-level error --exit-code 0 --report-format json --report-path "$RUNNER_TEMP/unredacted-git.json" . >/dev/null 2>&1
           "$RUNNER_TEMP/gitleaks" dir --no-banner --config "$RUNNER_TEMP/gitleaks.toml" \
             --log-level error --exit-code 0 --report-format json --report-path "$RUNNER_TEMP/unredacted-dir.json" . >/dev/null 2>&1
-          rc=0
-          python3 "$RUNNER_TEMP/report.py" check "$r" "$RUNNER_TEMP/unredacted-git.json" "$RUNNER_TEMP/unredacted-dir.json" || rc=1
-          shred -u "$RUNNER_TEMP"/unredacted-*.json "$RUNNER_TEMP"/gitleaks-*.raw.json
-          exit "$rc"
+          python3 "$RUNNER_TEMP/report.py" check "$r" "$RUNNER_TEMP/unredacted-git.json" "$RUNNER_TEMP/unredacted-dir.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() && steps.report.outcome == 'success' && github.event_name != 'pull_request' }}
         with:
           name: security-scan-part-gitleaks
           path: ${{ runner.temp }}/report/
           retention-days: 1
+          overwrite: true  # a re-run of the failed jobs uploads it again
           if-no-files-found: error
 
   trivy:
@@ -191,6 +198,7 @@ jobs:
           name: security-scan-part-trivy
           path: ${{ runner.temp }}/report/
           retention-days: 1
+          overwrite: true  # a re-run of the failed jobs uploads it again
           if-no-files-found: error
 
   opengrep:
@@ -273,11 +281,12 @@ jobs:
           name: security-scan-part-opengrep
           path: ${{ runner.temp }}/report/
           retention-days: 1
+          overwrite: true  # a re-run of the failed jobs uploads it again
           if-no-files-found: error
 
   # One artifact per run: the three parts + manifest.json. The parts are downloaded (uploaded by
   # earlier jobs) and uploaded again with the manifest as one artifact; they stay for a re-run of
-  # failed jobs (1 day). Merging right after uploading the manifest in the same job missed it
+  # failed jobs (1 day), which replaces the failed job's part and this report. Merging right after uploading the manifest in the same job missed it
   # (the artifact list lags). Full mode only: nothing reads a PR run's report.
   report:
     name: scan / report
@@ -286,6 +295,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: security-scan-part-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/manifest/
       - name: manifest.json
         env:
           NEEDS: ${{ toJSON(needs) }}
@@ -294,7 +308,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/manifest"
-          jq -n --argjson needs "$NEEDS" '{
+          # reports: the files this artifact holds (a part that was not uploaded lists none)
+          present=$(find "$RUNNER_TEMP/manifest" -maxdepth 1 -type f -printf '%f\n' | jq -R . | jq -sc .)
+          jq -n --argjson needs "$NEEDS" --argjson present "$present" 'def have($l): $l | map(select(IN($present[]))); {
               schema: 1,
               repository: env.GITHUB_REPOSITORY, sha: env.GITHUB_SHA, ref: env.GITHUB_REF,
               branch: env.GITHUB_REF_NAME, event: env.GITHUB_EVENT_NAME,
@@ -304,24 +320,20 @@ jobs:
               tools: {
                 gitleaks: {version: $needs.gitleaks.outputs.version, config: $needs.gitleaks.outputs.config,
                            started: $needs.gitleaks.outputs.started, finished: $needs.gitleaks.outputs.finished,
-                           result: $needs.gitleaks.result, reports: ["gitleaks-git.json", "gitleaks-dir.json"]},
+                           result: $needs.gitleaks.result, reports: have(["gitleaks-git.json", "gitleaks-dir.json"])},
                 trivy: {version: $needs.trivy.outputs.version, db: ($needs.trivy.outputs.db | try fromjson catch null),
                         started: $needs.trivy.outputs.started, finished: $needs.trivy.outputs.finished,
-                        result: $needs.trivy.result, reports: ["trivy.json"]},
+                        result: $needs.trivy.result, reports: have(["trivy.json"])},
                 opengrep: {version: $needs.opengrep.outputs.version, rules: ("semgrep/semgrep-rules@" + ($needs.opengrep.outputs.rules // "")),
                            started: $needs.opengrep.outputs.started, finished: $needs.opengrep.outputs.finished,
-                           result: $needs.opengrep.result, reports: ["opengrep.json"]}
+                           result: $needs.opengrep.result, reports: have(["opengrep.json"])}
               }
             }' > "$RUNNER_TEMP/manifest/manifest.json"
           cat "$RUNNER_TEMP/manifest/manifest.json"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: security-scan-part-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/manifest/
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: security-scan-report
           path: ${{ runner.temp }}/manifest/
           retention-days: 7
           if-no-files-found: error
+          overwrite: true  # a re-run of the failed jobs publishes a fresh report

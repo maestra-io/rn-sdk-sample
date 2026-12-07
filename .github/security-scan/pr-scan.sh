@@ -47,10 +47,12 @@ gitleaks)
   # No --verbose: it prints each finding's line with only that finding's secret redacted (another
   # secret on the same line would show). Rule, place and fingerprint only, from the JSON report.
   "${GITLEAKS:?}" git --no-banner --config "${GITLEAKS_CONFIG:?}" --log-opts="--diff-merges=remerge $base..HEAD" \
-    --redact=100 --exit-code 1 --report-format json --report-path "$OUT/gitleaks.json" . || rc=$?
-  [ "$rc" -le 1 ] || exit 2
+    --redact=100 --exit-code 3 --report-format json --report-path "$OUT/gitleaks.json" . || rc=$?
+  # 3 = findings; gitleaks itself exits 1 when it cannot scan
+  [ "$rc" = 0 ] || [ "$rc" = 3 ] || { echo "pr-scan: gitleaks failed (exit $rc)" >&2; exit 2; }
   [ "$rc" = 0 ] || jq -r '.[] | "::error::gitleaks \(.RuleID) in commit \(.Commit), \(.File):\(.StartLine). A real secret: rotate it now. A false positive: add to .gitleaksignore: \(.Fingerprint)" | gsub("[\r\n]"; " ")' "$OUT/gitleaks.json"
-  exit "$rc" ;;
+  [ "$rc" = 0 ] || exit 1
+  exit 0 ;;
 
 opengrep)
   # A PR that only deletes files leaves opengrep no target (it scans the files the PR adds or
@@ -70,10 +72,14 @@ opengrep)
   wt=$(mktemp -d)/base
   git worktree add -q --detach "$wt" "$base" || { echo "pr-scan: cannot check out the base" >&2; exit 2; }
   trap 'git worktree remove --force "$wt"' EXIT
+  paths=$(jq -r '[.results[].path] | unique[]' "$OUT/opengrep.json") && [ -n "$paths" ] \
+    || { echo "pr-scan: opengrep exit 1 but no readable results" >&2; exit 2; }
   files=() targets=()
-  while IFS= read -r f; do files+=("$f"); [ ! -f "$wt/$f" ] || targets+=("$wt/$f"); done \
-    < <(jq -r '[.results[].path] | unique[]' "$OUT/opengrep.json")
-  [ "${#targets[@]}" -gt 0 ] || exit 1  # every finding is in a file the PR adds
+  while IFS= read -r f; do files+=("$f"); [ ! -f "$wt/$f" ] || targets+=("$wt/$f"); done <<< "$paths"
+  if [ "${#targets[@]}" -eq 0 ]; then  # every finding is in a file the PR adds: all new
+    jq -r '.results[] | "  NEW \(.check_id) in \(.path):\(.start.line)"' "$OUT/opengrep.json"
+    exit 1
+  fi
   "$OPENGREP" scan --config "$OPENGREP_RULES" --severity=ERROR --taint-intrafile --no-rewrite-rule-ids \
     --json-output="$OUT/opengrep-full.json" "${targets[@]}" "${files[@]}" > /dev/null \
     || { echo "pr-scan: opengrep full scan of the base and head copies failed" >&2; exit 2; }
@@ -81,7 +87,8 @@ opengrep)
   exit "$rc" ;;
 
 trivy)
-  "${TRIVY:?}" fs --severity HIGH,CRITICAL --exit-code 0 --format json --output "$OUT/trivy-head.json" . \
+  # --config /dev/null: no trivy.yaml of the PR (or of the base) sets the options of either scan.
+  "${TRIVY:?}" fs --config /dev/null --severity HIGH,CRITICAL --exit-code 0 --format json --output "$OUT/trivy-head.json" . \
     || { echo "pr-scan: trivy fs of the head failed" >&2; exit 2; }
   rc=0; python3 "$here/pr-diff.py" any "$OUT/trivy-head.json" || rc=$?
   case $rc in
@@ -93,7 +100,7 @@ trivy)
   git worktree add -q --detach "$wt" "$base" || { echo "pr-scan: cannot check out the base" >&2; exit 2; }
   trap 'git worktree remove --force "$wt"' EXIT
   # The vulnerability DB is the head scan's; the Java DB is left to trivy (the head may have no JAR).
-  ( cd "$wt" && "$TRIVY" fs --severity HIGH,CRITICAL --exit-code 0 --skip-db-update \
+  ( cd "$wt" && "$TRIVY" fs --config /dev/null --severity HIGH,CRITICAL --exit-code 0 --skip-db-update \
       --format json --output "$OUT/trivy-base.json" . ) || { echo "pr-scan: trivy fs of the base failed" >&2; exit 2; }
   rc=0; python3 "$here/pr-diff.py" trivy "$OUT/trivy-base.json" "$OUT/trivy-head.json" "$wt" . || rc=$?
   exit "$rc" ;;
