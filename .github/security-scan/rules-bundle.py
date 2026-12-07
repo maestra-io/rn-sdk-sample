@@ -121,7 +121,7 @@ if __name__ == "__main__":
         self_test()
     elif len(sys.argv) == 3:
         for name, text in bundle(sys.argv[1]).items():
-            os.makedirs(os.path.dirname(os.path.join(sys.argv[2], name)))
+            os.makedirs(os.path.dirname(os.path.join(sys.argv[2], name)), exist_ok=True)
             with open(os.path.join(sys.argv[2], name), "w", encoding="utf-8") as f:
                 f.write(text)
     else:
