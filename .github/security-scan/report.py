@@ -69,7 +69,7 @@ def trivy(raw):
 def metavar_texts(e):
     """(name, whole-token pattern of the matched text) of a result's metavariables, longest first."""
     mv = [(n, (v or {}).get("abstract_content") or "") for n, v in (e.get("metavars") or {}).items()]
-    return [(n, re.compile(r"(?<!\w)" + re.escape(t) + r"(?!\w)"))
+    return [(n, re.compile(r"(?<![\w$])" + re.escape(t) + r"(?!\w)"))  # not inside a $NAME it left
             for n, t in sorted(mv, key=lambda x: -len(x[1])) if t.strip()]
 
 
@@ -184,6 +184,9 @@ def self_test():
                                      metavars={"$Q": {"abstract_content": secret}, "$F": {"abstract_content": "run"}})
     og["results"][0]["path"] = "run_selftest-value-0042.py"
     assert opengrep(og)["results"][0]["extra"]["message"] == "'$F' with shell=True; running is fine"
+    # the matched text equal to the metavariable's name: replaced once, the check passes
+    og2 = {"results": [{"check_id": "r", "path": "a", "extra": {"message": "Review X", "metavars": {"$X": {"abstract_content": "X"}}}}]}
+    assert opengrep(og2)["results"][0]["extra"]["message"] == "Review $X"
     with tempfile.TemporaryDirectory() as d:
         raw, out_dir = os.path.join(d, "raw.json"), os.path.join(d, "out")
         os.mkdir(out_dir)
@@ -207,6 +210,13 @@ def self_test():
         with open(os.path.join(out_dir, "opengrep.json"), "w") as fh:
             json.dump(opengrep(og), fh)
         assert check(out_dir, [ograw]) == [], check(out_dir, [ograw])
+        with open(ograw, "w") as fh:
+            json.dump(og2, fh)
+        with open(os.path.join(out_dir, "opengrep.json"), "w") as fh:
+            json.dump(opengrep(og2), fh)
+        assert check(out_dir, [ograw]) == [], check(out_dir, [ograw])
+        with open(ograw, "w") as fh:
+            json.dump(og, fh)
         leaked = opengrep(og)
         leaked["results"][0]["extra"]["message"] = "'run' with shell=True"
         with open(os.path.join(out_dir, "opengrep.json"), "w") as fh:
