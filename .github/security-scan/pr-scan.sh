@@ -31,6 +31,7 @@ set -euo pipefail
 tool=${1:?usage: pr-scan.sh <gitleaks|trivy|opengrep>}
 here=$(cd "$(dirname "$0")" && pwd)
 OUT=${OUT:-$(mktemp -d)}
+mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd)  # absolute: the trivy base scan runs in another directory
 base=$(git rev-parse --verify -q 'HEAD^1') || { echo "pr-scan: HEAD has no parent commit: not a PR merge checkout" >&2; exit 2; }
 echo "pr-scan $tool: base $base, head $(git rev-parse HEAD)"
 
@@ -43,15 +44,20 @@ gitleaks)
   # --diff-merges=remerge: a merge inside the PR shows only what its author changed beyond the
   # automatic merge (a conflict resolution can add a secret neither parent has); a clean merge
   # of main shows nothing, so main's old findings stay out.
+  # No --verbose: it prints each finding's line with only that finding's secret redacted (another
+  # secret on the same line would show). Rule, place and fingerprint only, from the JSON report.
   "${GITLEAKS:?}" git --no-banner --config "${GITLEAKS_CONFIG:?}" --log-opts="--diff-merges=remerge $base..HEAD" \
-    --redact=100 --verbose --exit-code 1 . || rc=$?
+    --redact=100 --exit-code 1 --report-format json --report-path "$OUT/gitleaks.json" . || rc=$?
   [ "$rc" -le 1 ] || exit 2
+  [ "$rc" = 0 ] || jq -r '.[] | "::error::gitleaks \(.RuleID) in commit \(.Commit), \(.File):\(.StartLine). A real secret: rotate it now. A false positive: add to .gitleaksignore: \(.Fingerprint)" | gsub("[\r\n]"; " ")' "$OUT/gitleaks.json"
   exit "$rc" ;;
 
 opengrep)
   # A PR that only deletes files leaves opengrep no target (it scans the files the PR adds or
   # changes); skipping its ~3 min rule load gives the same empty result.
-  if [ -z "$(git diff --name-only --diff-filter=d "$base" HEAD)" ]; then
+  changed=$(git diff --name-only --diff-filter=d "$base" HEAD) \
+    || { echo "pr-scan: cannot list the files the PR changes" >&2; exit 2; }
+  if [ -z "$changed" ]; then
     echo "the PR adds or changes no file: nothing to scan"; exit 0
   fi
   rc=0

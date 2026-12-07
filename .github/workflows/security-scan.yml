@@ -13,6 +13,9 @@
 #                      HIGH,CRITICAL, opengrep ERROR with the semgrep-rules security rules; the
 #                      redacted `security-scan-report` artifact (7 days) for the SOC board.
 #
+# The scripts and the gitleaks config run from the base branch, so a PR cannot change the rules
+# of its own scan; a change to them takes effect from the next PR on.
+#
 # Accepted findings: .gitleaksignore / gitleaks:allow, .trivyignore, nosemgrep. Check names
 # stay `scan / gitleaks`, `scan / trivy`, `scan / opengrep`, `scan / report`.
 name: security-scan
@@ -52,8 +55,14 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  ${tgz}" | sha256sum -c -
           tar -xzf "$tgz" -C "$RUNNER_TEMP" gitleaks
-          # The config and the scripts leave the tree, or `gitleaks dir` would scan them too.
-          cp .github/security-scan/{gitleaks.toml,report.py,pr-scan.sh,pr-diff.py} "$RUNNER_TEMP/"
+          # Scripts and config from the base branch (the merge commit's first parent), never from
+          # the PR being scanned, so a PR cannot change the rules of its own scan (as when they came
+          # from another repository); only the PR that first adds them has no base copy. They then
+          # leave the tree, which held none of them before the port.
+          src=HEAD
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git cat-file -e 'HEAD^1:.github/security-scan' 2>/dev/null; then src='HEAD^1'; fi
+          echo "scan scripts and config from $src ($(git rev-parse "$src"))"
+          git archive "$src" .github/security-scan | tar -x -C "$RUNNER_TEMP" --strip-components=2
           rm -rf .github/security-scan
           { echo "config=$(git rev-parse HEAD)"; echo "version=$GITLEAKS_VERSION"; echo "started=$(date -u +%FT%TZ)"; } >> "$GITHUB_OUTPUT"
       - name: gitleaks git over the PR's commits (PR mode)
@@ -64,12 +73,17 @@ jobs:
         run: |
           rc=0
           mkdir -p "$RUNNER_TEMP/report"
+          # No --verbose: it prints each finding's line with only that finding's secret redacted
+          # (another secret on the same line would show). Rule, place and fingerprint only.
           "$RUNNER_TEMP/gitleaks" git --no-banner --config "$RUNNER_TEMP/gitleaks.toml" \
-            --log-opts=--max-count=50 --redact=100 --verbose --exit-code 1 \
+            --log-opts=--max-count=50 --redact=100 --exit-code 1 \
             --report-format json --report-path "$RUNNER_TEMP/gitleaks-git.raw.json" . || rc=1
           "$RUNNER_TEMP/gitleaks" dir --no-banner --config "$RUNNER_TEMP/gitleaks.toml" \
-            --redact=100 --verbose --exit-code 1 \
+            --redact=100 --exit-code 1 \
             --report-format json --report-path "$RUNNER_TEMP/gitleaks-dir.raw.json" . || rc=1
+          for m in git dir; do
+            jq -r --arg m "$m" '.[] | "::error::gitleaks \($m): \(.RuleID) \(.File):\(.StartLine) \(.Commit // "") \(.Fingerprint)" | gsub("[\r\n]"; " ")' "$RUNNER_TEMP/gitleaks-$m.raw.json" || rc=1
+          done
           exit "$rc"
       - name: Report (redacted, checked against the raw values)
         id: report
@@ -134,8 +148,14 @@ jobs:
           echo "${TRIVY_SHA256}  ${tgz}" | sha256sum -c -
           tar -xzf "$tgz" -C "$RUNNER_TEMP" trivy
           echo "TRIVY_CACHE_DIR=$RUNNER_TEMP/trivy-cache" >> "$GITHUB_ENV"
-          # The scripts leave the tree, as the scanned tree held none of them before the port.
-          cp .github/security-scan/{report.py,pr-scan.sh,pr-diff.py} "$RUNNER_TEMP/"
+          # Scripts and config from the base branch (the merge commit's first parent), never from
+          # the PR being scanned, so a PR cannot change the rules of its own scan (as when they came
+          # from another repository); only the PR that first adds them has no base copy. They then
+          # leave the tree, which held none of them before the port.
+          src=HEAD
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git cat-file -e 'HEAD^1:.github/security-scan' 2>/dev/null; then src='HEAD^1'; fi
+          echo "scan scripts and config from $src ($(git rev-parse "$src"))"
+          git archive "$src" .github/security-scan | tar -x -C "$RUNNER_TEMP" --strip-components=2
           rm -rf .github/security-scan
           { echo "version=$TRIVY_VERSION"; echo "started=$(date -u +%FT%TZ)"; } >> "$GITHUB_OUTPUT"
       # One scan: the JSON goes to a file, the table to the log (trivy convert), exit code as before.
@@ -206,9 +226,16 @@ jobs:
             "https://github.com/opengrep/opengrep/releases/download/v${OPENGREP_VERSION}/opengrep_manylinux_x86"
           echo "${OPENGREP_SHA256}  $RUNNER_TEMP/opengrep" | sha256sum -c -
           chmod 755 "$RUNNER_TEMP/opengrep"
-          # The rules and the scripts leave the tree, or the scan would read them as code.
-          cp .github/security-scan/{report.py,pr-scan.sh,pr-diff.py,rules-bundle.py} "$RUNNER_TEMP/"
+          # Scripts and config from the base branch (the merge commit's first parent), never from
+          # the PR being scanned, so a PR cannot change the rules of its own scan (as when they came
+          # from another repository); only the PR that first adds them has no base copy. They then
+          # leave the tree, which held none of them before the port.
+          src=HEAD
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git cat-file -e 'HEAD^1:.github/security-scan' 2>/dev/null; then src='HEAD^1'; fi
+          echo "scan scripts and config from $src ($(git rev-parse "$src"))"
+          git archive "$src" .github/security-scan | tar -x -C "$RUNNER_TEMP" --strip-components=2
           rm -rf .github/security-scan
+          # The rules leave the tree, or the scan would read them as code.
           mv .semgrep-rules "$RUNNER_TEMP/semgrep-rules"
           cd "$RUNNER_TEMP/semgrep-rules"
           echo "semgrep-rules $(git rev-parse HEAD)"
@@ -239,7 +266,7 @@ jobs:
           echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/report"
           python3 "$RUNNER_TEMP/report.py" opengrep "$RUNNER_TEMP/opengrep.raw.json" "$RUNNER_TEMP/report/opengrep.json"
-          python3 "$RUNNER_TEMP/report.py" check "$RUNNER_TEMP/report"
+          python3 "$RUNNER_TEMP/report.py" check "$RUNNER_TEMP/report" "$RUNNER_TEMP/opengrep.raw.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() && steps.report.outcome == 'success' && github.event_name != 'pull_request' }}
         with:
@@ -248,8 +275,10 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # One artifact per run: the three parts + manifest.json, merged (the parts are deleted).
-  # Full mode only: nothing reads a PR run's report.
+  # One artifact per run: the three parts + manifest.json. The parts are downloaded (uploaded by
+  # earlier jobs) and uploaded again with the manifest as one artifact; they stay for a re-run of
+  # failed jobs (1 day). Merging right after uploading the manifest in the same job missed it
+  # (the artifact list lags). Full mode only: nothing reads a PR run's report.
   report:
     name: scan / report
     needs: [gitleaks, trivy, opengrep]
@@ -285,14 +314,14 @@ jobs:
               }
             }' > "$RUNNER_TEMP/manifest/manifest.json"
           cat "$RUNNER_TEMP/manifest/manifest.json"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: security-scan-part-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/manifest/
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: security-scan-part-manifest
-          path: ${{ runner.temp }}/manifest/
-          retention-days: 1
-      - uses: actions/upload-artifact/merge@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
           name: security-scan-report
-          pattern: security-scan-part-*
-          delete-merged: true
+          path: ${{ runner.temp }}/manifest/
           retention-days: 7
+          if-no-files-found: error

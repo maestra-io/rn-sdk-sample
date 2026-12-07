@@ -7,10 +7,15 @@
 # conditions; every job runs on a GitHub-hosted runner. Check names stay `gitleaks / gitleaks`
 # (required by the ruleset) and `gitleaks / actions pinned`. maestra-io/issues-maestra#1568
 #
+# The gitleaks config is read from the base branch, so a PR cannot change the rules of its own
+# scan; a change to it takes effect from the next PR on.
+#
 # gitleaks: `gitleaks git --log-opts="--no-merges --first-parent HEAD^1..HEAD^2"` of the merge
 # commit GitHub checks out (HEAD^1 = base, HEAD^2 = PR head). Red on a finding: an annotation
 # on the file and line and a job summary with the fingerprints, the secret always redacted.
-# A single accepted finding goes to `.gitleaksignore`, one fingerprint per line.
+# A single accepted finding goes to `.gitleaksignore`, one fingerprint per line. No --verbose:
+# it prints each finding's line with only that finding's secret redacted, so another secret on
+# the same line would reach the public log.
 #
 # actions pinned: fails when a line the PR adds or changes references an action by a tag or
 # branch instead of a full commit SHA (`pinact run --check` on the PR diff only). Reusable
@@ -46,11 +51,22 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      # The config from the base branch (the merge commit's first parent), never from the PR being
+      # scanned, so a PR cannot change the rules of its own scan (as when it came from another
+      # repository); only the PR that first adds it has no base copy.
+      - name: Central gitleaks config from the base branch
+        run: |
+          set -euo pipefail
+          src=HEAD
+          if git cat-file -e 'HEAD^1:.github/security-scan/gitleaks.toml' 2>/dev/null; then src='HEAD^1'; fi
+          echo "gitleaks config from $src ($(git rev-parse "$src"))"
+          git show "$src:.github/security-scan/gitleaks.toml" > "$RUNNER_TEMP/gitleaks.toml"
       - name: gitleaks over the PR's commits
         env:
           GITLEAKS: ${{ runner.temp }}/gitleaks
-          GITLEAKS_TOML: .github/security-scan/gitleaks.toml
+          GITLEAKS_TOML: ${{ runner.temp }}/gitleaks.toml
         run: |
+          # >>> gitleaks-scan (the gitleaks-scan block of the source workflow's own test)
           set -euo pipefail
           # gitleaks exits 0 on a range git cannot resolve: resolve it first.
           if ! base=$(git rev-parse --verify -q 'HEAD^1') || ! head=$(git rev-parse --verify -q 'HEAD^2'); then
@@ -62,7 +78,7 @@ jobs:
           rc=0
           "$GITLEAKS" git . --no-banner --config "$GITLEAKS_TOML" \
             --log-opts="--no-merges --first-parent ${base}..${head}" \
-            --redact=100 --verbose --exit-code 2 --report-format json --report-path "$report" || rc=$?
+            --redact=100 --exit-code 2 --report-format json --report-path "$report" || rc=$?
           [ "$rc" -ne 0 ] || exit 0
           [ "$rc" -eq 2 ] || { echo "::error::gitleaks failed (exit $rc)"; exit "$rc"; }
           # Rule, place and fingerprint only: no Secret, Match or author field is printed.
@@ -76,6 +92,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+          # <<< gitleaks-scan
 
   actions-pinned:
     name: gitleaks / actions pinned

@@ -113,6 +113,8 @@ def instructions(raw):
         if not cont:
             starts.add(i)
         ends = [(m.group(1), m.group(3)) for m in HEREDOC.finditer(line)]
+        if len(re.findall(rb"(?<!<)<<(?!<)", line)) > len(ends):
+            return None  # a heredoc delimiter HEREDOC does not parse (Docker takes any word): no fallback
         cont = text.endswith(b"\\")
     return starts
 
@@ -123,11 +125,13 @@ def at(lines, want, starts):
 
 
 def stage_users(lines, i, starts):
-    """The USER instructions of the Dockerfile stage (FROM to FROM) holding line index i."""
+    """The USER instructions of the Dockerfile stage (FROM to FROM) holding line index i; None
+    when one of them continues on the next line (only its first line would be compared)."""
     first = lambda kw, js: [j for j in js if j in starts and lines[j].upper().startswith(kw)]
     start = max(first(b"FROM ", range(i + 1)) or [0])
     end = min(first(b"FROM ", range(i + 1, len(lines))) or [len(lines)])
-    return tuple(lines[j] for j in first(b"USER ", range(start, end)))
+    users = tuple(lines[j] for j in first(b"USER ", range(start, end)))
+    return None if any(u.endswith(b"\\") for u in users) else users
 
 
 def opengrep_new(diff_path, full_path, base_root, head_root="."):
@@ -170,7 +174,7 @@ def opengrep_new(diff_path, full_path, base_root, head_root="."):
             had, has = norm_lines(base_root, path) or [], norm_lines(head_root, path) or []
             bs, hs = instructions(read_lines(base_root, path) or []), instructions(read_lines(head_root, path) or [])
             users = hs is not None and stage_users(has, r["start"]["line"] - 1, hs)
-            b = bs is not None and hs is not None and sum(stage_users(had, i, bs) == users for i in at(had, want, bs))
+            b = bs is not None and users is not None and sum(stage_users(had, i, bs) == users for i in at(had, want, bs))
             if b and sum(stage_users(has, i, hs) == users for i in at(has, want, hs)) <= b:
                 continue
         new.append((r["check_id"], path, r["start"]["line"]))
