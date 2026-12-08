@@ -9,8 +9,15 @@ minVersion = "v8.25.0"
 [extend]
 useDefault = true
 
+# Path-wide allowlists cover only the rules that fire on sample data all the time: generic
+# keys and JWTs (ids and tokens in fixtures) and test certificates. A rule for a provider's
+# own token format (AWS, GitHub, GitLab, Stripe, ...) stays on everywhere: a real one pasted
+# into a test is the leak this scan exists for. Measured on 599 checkouts, 08.12.2026: these
+# paths hid 594 generic-api-key / jwt findings, 156 private-key / pkcs12-file and 56 provider
+# tokens. A sample provider token in a test goes to the repo's .gitleaksignore.
 [[allowlists]]
-description = "*.example files and test paths hold sample values, not real secrets"
+description = "*.example files and test paths hold sample values: generic keys, JWTs and test certificates are not reported there"
+targetRules = ["generic-api-key", "jwt", "private-key", "pkcs12-file"]
 paths = [
   '''(?i).*\.example$''',
   '''(?i)(^|/)(tests?|__tests__|testdata|test-data|fixtures|spec)/''',
@@ -19,6 +26,7 @@ paths = [
 
 [[allowlists]]
 description = "knowledge directories may contain intentionally secret-looking examples for security documentation"
+targetRules = ["generic-api-key", "jwt", "private-key", "pkcs12-file"]
 paths = ['''(?i)(^|/)knowledge/''']
 
 [[allowlists]]

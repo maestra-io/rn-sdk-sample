@@ -1,5 +1,5 @@
 # Security scan (gitleaks, trivy, opengrep), self-contained in this repo: the reusable
-# security-scan.yml of the org's shared github-actions repository at 176e4105601ae2728daa247da30268cc5fc06e42
+# security-scan.yml of the org's shared github-actions repository at 30e7cd2cfd189ee0c5cf981a8cd84cbb28344521
 # ported here with its scripts and central gitleaks config (.github/security-scan/, unchanged
 # copies), so this public repository calls no workflow of a private one. Same tools, versions,
 # sha256 pins, rule sets, flags and failure conditions. Two differences: every job runs on a
@@ -128,7 +128,7 @@ jobs:
         with:
           name: security-scan-part-gitleaks
           path: ${{ runner.temp }}/report/
-          retention-days: 1
+          retention-days: 7  # as the combined report: a late re-run of a failed job still finds the other parts
           overwrite: true  # a re-run of the failed jobs uploads it again
           if-no-files-found: error
 
@@ -210,7 +210,7 @@ jobs:
         with:
           name: security-scan-part-trivy
           path: ${{ runner.temp }}/report/
-          retention-days: 1
+          retention-days: 7  # as the combined report: a late re-run of a failed job still finds the other parts
           overwrite: true  # a re-run of the failed jobs uploads it again
           if-no-files-found: error
 
@@ -277,8 +277,13 @@ jobs:
       - name: opengrep scan (ERROR)
         if: ${{ github.event_name != 'pull_request' }}
         run: |
+          # stdout dropped: opengrep prints every finding with its source lines there, --json-output
+          # or not. Findings are listed by rule and place.
+          rc=0
           "$RUNNER_TEMP/opengrep" scan --config "$RUNNER_TEMP/semgrep-rules-bundle" --severity=ERROR \
-            --taint-intrafile --no-rewrite-rule-ids --error --json-output="$RUNNER_TEMP/opengrep.raw.json" .
+            --taint-intrafile --no-rewrite-rule-ids --error --json-output="$RUNNER_TEMP/opengrep.raw.json" . > /dev/null || rc=$?
+          jq -r '.results[] | "::error::opengrep \(.check_id) in \(.path):\(.start.line)" | gsub("[\r\n]"; " ")' "$RUNNER_TEMP/opengrep.raw.json" || true
+          exit "$rc"
       - name: Report
         id: report
         if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name != 'pull_request' }}
@@ -287,6 +292,8 @@ jobs:
           set -euo pipefail
           echo "finished=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/report"
+          # The uploaded message is the rule's own template, read from the rule files (report.py).
+          export OPENGREP_RULES="$RUNNER_TEMP/semgrep-rules-bundle"
           python3 "$RUNNER_TEMP/report.py" opengrep "$RUNNER_TEMP/opengrep.raw.json" "$RUNNER_TEMP/report/opengrep.json"
           python3 "$RUNNER_TEMP/report.py" check "$RUNNER_TEMP/report" "$RUNNER_TEMP/opengrep.raw.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -295,7 +302,7 @@ jobs:
         with:
           name: security-scan-part-opengrep
           path: ${{ runner.temp }}/report/
-          retention-days: 1
+          retention-days: 7  # as the combined report: a late re-run of a failed job still finds the other parts
           overwrite: true  # a re-run of the failed jobs uploads it again
           if-no-files-found: error
 
@@ -319,7 +326,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           # The commit of the org's shared github-actions repository the scan was ported from (.github/security-scan/).
-          REF_INPUT: 176e4105601ae2728daa247da30268cc5fc06e42
+          REF_INPUT: 30e7cd2cfd189ee0c5cf981a8cd84cbb28344521
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/manifest"

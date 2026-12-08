@@ -17,6 +17,10 @@
 #             stands in: the same instruction in a stage with the same USER lines, at least as
 #             often as at the head.
 #             Skipped when the PR only deletes files: opengrep would scan no file.
+#             A file the PR renames needs nothing here: opengrep's baseline follows the rename
+#             (measured on 1.33.1: a rename with an edit of a file holding 16 old findings gives 0).
+#             opengrep's own output is not shown (it prints matched source lines): findings are
+#             listed by rule and place.
 #             A rule that does not finish on a file (timeout, too many matches, out of memory,
 #             stack overflow) is only a warning to opengrep, which then exits 0 although that rule
 #             did not check that file. Such (rule, file) pairs are compared with one scan of the
@@ -42,6 +46,9 @@ echo "pr-scan $tool: base $base, head $(git rev-parse HEAD)"
 
 case "$tool" in
 gitleaks)
+  # A shallow clone can hold both parents of the merge and still lack the PR's earlier commits:
+  # gitleaks would scan what is there and call it clean.
+  [ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "pr-scan: shallow clone: the PR's commits are not all here (fetch-depth: 0)" >&2; exit 2; }
   # gitleaks exits 0 on a range git cannot resolve: resolve it first.
   n=$(git rev-list --count "$base..HEAD") || { echo "pr-scan: cannot list $base..HEAD (shallow clone?)" >&2; exit 2; }
   echo "scanning the $n commits of $base..HEAD"
@@ -67,11 +74,20 @@ opengrep)
   if [ -z "$changed" ]; then
     echo "the PR adds or changes no file: nothing to scan"; exit 0
   fi
+  # stdout kept out of the log, in $OUT: opengrep prints every finding with its source lines there,
+  # --json-output or not (a rule for a hardcoded credential would print it). Findings are listed
+  # below by rule and place.
   rc=0
   "${OPENGREP:?}" scan --config "${OPENGREP_RULES:?}" --severity=ERROR --taint-intrafile \
     --no-rewrite-rule-ids --error --baseline-commit "$base" \
-    --json-output="$OUT/opengrep.json" . || rc=$?
+    --json-output="$OUT/opengrep.json" . > "$OUT/opengrep.stdout" || rc=$?
   [ "$rc" -le 1 ] || exit 2
+  # Files of the PR that opengrep could not parse in full: named, not failed. Templates and
+  # generated files never parse (60 of 2139 files of three of our repositories, 08.12.2026).
+  gaps=$(jq -r '[.errors[]? | select((.type | if type == "array" then .[0] else . end) as $t
+      | ["Lexical error", "Syntax error", "Other syntax error", "AST builder error", "PartialParsing"] | index($t)) | .path // empty] | unique | join(", ")' "$OUT/opengrep.json") \
+    || { echo "pr-scan: cannot read the opengrep report" >&2; exit 2; }
+  [ -z "$gaps" ] || echo "opengrep could not parse all of: $gaps (rules for that language did not check the unparsed part)"
   wt=
   base_wt() {  # the base, checked out once
     [ -z "$wt" ] || return 0

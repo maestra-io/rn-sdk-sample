@@ -137,6 +137,12 @@ def stage_users(lines, i, starts):
 
 def opengrep_new(diff_path, full_path, base_root, head_root="."):
     """(new findings, files not fully parsed at the base) for pr-scan.sh's opengrep mode."""
+    lines_of = {}  # (root, path) -> normalised lines: one read per file, not one per finding
+
+    def norm(root, path):
+        if (root, path) not in lines_of:
+            lines_of[root, path] = norm_lines(root, path)
+        return lines_of[root, path]
     with open(diff_path) as f:
         diff = json.load(f)
     with open(full_path) as f:
@@ -151,7 +157,7 @@ def opengrep_new(diff_path, full_path, base_root, head_root="."):
     unparsed = {base_rel(e["path"]) for e in full.get("errors") or []
                 if e.get("path") and kind(e) in PARSE_ERRORS and base_rel(e["path"])}
     def matched(root, path, r):
-        return tuple((norm_lines(root, path) or [])[r["start"]["line"] - 1:r["end"]["line"]])
+        return tuple((norm(root, path) or [])[r["start"]["line"] - 1:r["end"]["line"]])
     # a head copy the full scan did not finish (parse error: whole file; timeout: that rule) has no complete count
     partial = {(os.path.normpath(e["path"]), None if kind(e) in PARSE_ERRORS else e.get("rule_id"))
                for e in full.get("errors") or [] if e.get("path") and not base_rel(e["path"])}
@@ -172,7 +178,7 @@ def opengrep_new(diff_path, full_path, base_root, head_root="."):
             # the same USER instructions, at least as often as at the head.
             # ponytail: context other than the stage's USER lines is not modelled; an escape
             # directive turns the fallback off
-            had, has = norm_lines(base_root, path) or [], norm_lines(head_root, path) or []
+            had, has = norm(base_root, path) or [], norm(head_root, path) or []
             bs, hs = instructions(read_lines(base_root, path) or []), instructions(read_lines(head_root, path) or [])
             users = hs is not None and stage_users(has, r["start"]["line"] - 1, hs)
             b = bs is not None and users is not None and sum(stage_users(had, i, bs) == users for i in at(had, want, bs))
