@@ -49,9 +49,10 @@ def rule_ids(path, lines):
             continue
         m = re.match(r" {%d}-( *)(\S?)" % COL, l)
         if m:
-            key = COL + 1 + len(m.group(1)) if m.group(2) else -1  # -1: the keys start on the next line
+            inline = m.group(2) and m.group(2) != "#"  # `- # a comment` is a bare `-`
+            key = COL + 1 + len(m.group(1)) if inline else -1  # -1: the keys start on the next line
             out.append(None)
-            if not m.group(2):
+            if not inline:
                 continue
         elif key == -1:
             key = len(l) - len(l.lstrip())
@@ -104,6 +105,7 @@ def self_test():
                        ("a/y.yaml", "rules: # a comment\n  - id: b\n\n    pattern: g()\n    metadata:\n      id: a\n"),
                        ("a/w.yaml", "rules:\n- message: m\n  id: 'b' # c\n- id: c\n  patterns:\n  - id: x\n"),
                        ("a/b/z.yaml", "rules:\n -\n    id: a\n"),
+                       ("a/c/v.yaml", "rules:\n- # a comment\n  id: a\n"),
                        ("a/b/z.test.yaml", "rules:\n- id: fixture\n")):
         os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
         with open(os.path.join(d, name), "w") as f:
@@ -112,7 +114,8 @@ def self_test():
     assert got == {"a/rules.yaml": "rules:\n    - message: m\n      id: a.w.b # c\n    - id: c\n      patterns:\n      - id: x\n"
                                    "    - id: a.a\n      pattern: |\n        f(\n          $X)\n"
                                    "    - id: a.y.b\n\n      pattern: g()\n      metadata:\n        id: a\n",
-                   "a/b/rules.yaml": "rules:\n    -\n       id: a.b.a\n"}, got
+                   "a/b/rules.yaml": "rules:\n    -\n       id: a.b.a\n",
+                   "a/c/rules.yaml": "rules:\n    - # a comment\n      id: a.c.a\n"}, got
     # a second top-level key is still refused, a comment after `rules:` or not
     with open(os.path.join(d, "a/x.yaml"), "w") as f:
         f.write("rules: # c\n- id: a\nother: 1\n")
