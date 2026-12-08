@@ -17,6 +17,11 @@
 #             stands in: the same instruction in a stage with the same USER lines, at least as
 #             often as at the head.
 #             Skipped when the PR only deletes files: opengrep would scan no file.
+#             A rule that does not finish on a file (timeout, too many matches, out of memory,
+#             stack overflow) is only a warning to opengrep, which then exits 0 although that rule
+#             did not check that file. Such (rule, file) pairs are compared with one scan of the
+#             files' base copies: a pair the base has too is named in a warning and passes (some
+#             files never finish a taint rule), one the PR introduces fails the scan as broken.
 #   trivy     `trivy fs` of HEAD; when it has findings, `trivy fs` of HEAD^1 too (a git
 #             worktree, vulnerability DB not re-downloaded), and only the head findings whose key
 #             is not in the base fail: vulnerability = (target, package, advisory id), secret =
@@ -67,24 +72,62 @@ opengrep)
     --no-rewrite-rule-ids --error --baseline-commit "$base" \
     --json-output="$OUT/opengrep.json" . || rc=$?
   [ "$rc" -le 1 ] || exit 2
-  [ "$rc" = 1 ] || exit 0
-  # The reference for the findings: one full scan of their files' base copies and head copies (pr-diff.py).
-  wt=$(mktemp -d)/base
-  git worktree add -q --detach "$wt" "$base" || { echo "pr-scan: cannot check out the base" >&2; exit 2; }
-  trap 'git worktree remove --force "$wt"' EXIT
-  paths=$(jq -r '[.results[].path] | unique[]' "$OUT/opengrep.json") && [ -n "$paths" ] \
-    || { echo "pr-scan: opengrep exit 1 but no readable results" >&2; exit 2; }
-  files=() targets=()
-  while IFS= read -r f; do files+=("$f"); [ ! -f "$wt/$f" ] || targets+=("$wt/$f"); done <<< "$paths"
-  if [ "${#targets[@]}" -eq 0 ]; then  # every finding is in a file the PR adds: all new
-    jq -r '.results[] | "  NEW \(.check_id) in \(.path):\(.start.line)"' "$OUT/opengrep.json"
-    exit 1
+  wt=
+  base_wt() {  # the base, checked out once
+    [ -z "$wt" ] || return 0
+    wt=$(mktemp -d)/base
+    git worktree add -q --detach "$wt" "$base" || { echo "pr-scan: cannot check out the base" >&2; exit 2; }
+    trap 'git worktree remove --force "$wt"' EXIT
+  }
+  # unfinished <report> [path prefix to drop]: "rule<TAB>path<TAB>why" of the rule runs that did not finish.
+  unfinished() {
+    jq -r --arg strip "${2:-}" '.errors[]? | (.type | if type == "array" then .[0] else . end) as $t
+      | select(["Timeout", "Too many matches", "Out of memory", "Stack overflow"] | index($t))
+      | "\(.rule_id // "?")\t\((.path // "?") | ltrimstr($strip))\t\($t)"' "$1" | sort -u
+  }
+  incomplete=0
+  head_unf=$(unfinished "$OUT/opengrep.json") || { echo "pr-scan: cannot read the opengrep report" >&2; exit 2; }
+  if [ -n "$head_unf" ]; then
+    base_wt
+    targets=()
+    while IFS= read -r f; do [ ! -f "$wt/$f" ] || targets+=("$wt/$f"); done < <(cut -f2 <<< "$head_unf" | sort -u)
+    base_unf=
+    if [ "${#targets[@]}" -gt 0 ]; then
+      "$OPENGREP" scan --config "$OPENGREP_RULES" --severity=ERROR --taint-intrafile --no-rewrite-rule-ids \
+        --json-output="$OUT/opengrep-base-unfinished.json" "${targets[@]}" > /dev/null \
+        || { echo "pr-scan: opengrep scan of the base copies failed" >&2; exit 2; }
+      base_unf=$(unfinished "$OUT/opengrep-base-unfinished.json" "$wt/" | cut -f1,2) || { echo "pr-scan: cannot read the opengrep report of the base copies" >&2; exit 2; }
+    fi
+    while IFS=$'\t' read -r rule f why; do
+      if grep -qxF "$rule"$'\t'"$f" <<< "$base_unf"; then
+        echo "::warning::opengrep did not finish rule $rule on $f ($why), as on the base: this rule does not check this file"
+      else
+        incomplete=1
+        echo "::error::opengrep did not finish rule $rule on $f ($why) and the base has no such gap: the scan of this pull request is incomplete. Make the file smaller or simpler, or exclude it in .semgrepignore and say why."
+      fi
+    done <<< "$head_unf"
   fi
-  "$OPENGREP" scan --config "$OPENGREP_RULES" --severity=ERROR --taint-intrafile --no-rewrite-rule-ids \
-    --json-output="$OUT/opengrep-full.json" "${targets[@]}" "${files[@]}" > /dev/null \
-    || { echo "pr-scan: opengrep full scan of the base and head copies failed" >&2; exit 2; }
-  rc=0; python3 "$here/pr-diff.py" opengrep "$OUT/opengrep.json" "$OUT/opengrep-full.json" "$wt" || rc=$?
-  exit "$rc" ;;
+  frc=0
+  if [ "$rc" = 1 ]; then
+    # The reference for the findings: one full scan of their files' base copies and head copies (pr-diff.py).
+    base_wt
+    paths=$(jq -r '[.results[].path] | unique[]' "$OUT/opengrep.json") && [ -n "$paths" ] \
+      || { echo "pr-scan: opengrep exit 1 but no readable results" >&2; exit 2; }
+    files=() targets=()
+    while IFS= read -r f; do files+=("$f"); [ ! -f "$wt/$f" ] || targets+=("$wt/$f"); done <<< "$paths"
+    if [ "${#targets[@]}" -gt 0 ]; then
+      "$OPENGREP" scan --config "$OPENGREP_RULES" --severity=ERROR --taint-intrafile --no-rewrite-rule-ids \
+        --json-output="$OUT/opengrep-full.json" "${targets[@]}" "${files[@]}" > /dev/null \
+        || { echo "pr-scan: opengrep full scan of the base and head copies failed" >&2; exit 2; }
+      python3 "$here/pr-diff.py" opengrep "$OUT/opengrep.json" "$OUT/opengrep-full.json" "$wt" || frc=$?
+    else  # every finding is in a file the PR adds: all new
+      jq -r '.results[] | "  NEW \(.check_id) in \(.path):\(.start.line)"' "$OUT/opengrep.json"
+      frc=1
+    fi
+  fi
+  [ "$frc" -le 1 ] || exit "$frc"
+  [ "$incomplete" = 0 ] || exit 2
+  exit "$frc" ;;
 
 trivy)
   # No trivy.yaml or trivy-secret.yaml of the PR (or of the base) sets the options or the secret

@@ -1,5 +1,5 @@
 # Security scan (gitleaks, trivy, opengrep), self-contained in this repo: the reusable
-# security-scan.yml of the org's shared github-actions repository at bfdebb023aceaa983dd462bf884e621214a56a8c
+# security-scan.yml of the org's shared github-actions repository at 176e4105601ae2728daa247da30268cc5fc06e42
 # ported here with its scripts and central gitleaks config (.github/security-scan/, unchanged
 # copies), so this public repository calls no workflow of a private one. Same tools, versions,
 # sha256 pins, rule sets, flags and failure conditions. Two differences: every job runs on a
@@ -107,14 +107,18 @@ jobs:
           done
           # The same scans unredacted (each completed mode), to files that stay on this runner: the
           # check fails when one of their secret values appears anywhere in the reports, or when an
-          # unredacted scan cannot run (its raw report is then missing). Nothing is printed.
+          # unredacted scan does not complete (its raw report is then missing). Nothing is printed.
+          # gitleaks writes the report of a partial scan too and then exits 1: that file lacks the
+          # secrets of what it did not reach, so it is no reference and is removed.
           umask 077
           raws=()
           for m in git dir; do
             [ -f "$r/gitleaks-$m.json" ] || continue
             opts=(); [ "$m" = dir ] || opts=(--log-opts=--max-count=50)
+            e=0
             "$RUNNER_TEMP/gitleaks" "$m" --no-banner --config "$RUNNER_TEMP/gitleaks.toml" "${opts[@]}" --log-level error \
-              --exit-code 0 --report-format json --report-path "$RUNNER_TEMP/unredacted-$m.json" . >/dev/null 2>&1 || true
+              --exit-code 0 --report-format json --report-path "$RUNNER_TEMP/unredacted-$m.json" . >/dev/null 2>&1 || e=$?
+            [ "$e" = 0 ] || { echo "gitleaks $m, unredacted reference: did not complete (exit $e)"; rm -f "$RUNNER_TEMP/unredacted-$m.json"; }
             raws+=("$RUNNER_TEMP/unredacted-$m.json")
           done
           python3 "$RUNNER_TEMP/report.py" check "$r" "${raws[@]}"
@@ -315,7 +319,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           # The commit of the org's shared github-actions repository the scan was ported from (.github/security-scan/).
-          REF_INPUT: bfdebb023aceaa983dd462bf884e621214a56a8c
+          REF_INPUT: 176e4105601ae2728daa247da30268cc5fc06e42
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/manifest"
