@@ -31,7 +31,7 @@ def items(path, text):
     """The lines of the `rules:` sequence of one rule file, its items moved to column COL."""
     lines = text.split("\n")[:-1] if text.endswith("\n") else text.split("\n")  # no blank line added after a |+ scalar
     head = [i for i, l in enumerate(lines) if l and not l[0].isspace() and not l.startswith(("#", "-"))]
-    if [lines[i].rstrip() for i in head] != ["rules:"]:
+    if [re.sub(r"\s+#.*$", "", lines[i]).rstrip() for i in head] != ["rules:"]:  # `rules: # a comment` too
         sys.exit(f"rules-bundle: {path}: not a single top-level `rules:` key")
     body = lines[head[0] + 1:]
     first = next((m for l in body for m in [re.match(r"( *)-( |$)", l)] if l.strip() and not l.lstrip().startswith("#")), None)
@@ -101,7 +101,7 @@ def self_test():
     import tempfile
     d = tempfile.mkdtemp()
     for name, text in (("a/x.yaml", "# c\nrules:\n- id: a\n  pattern: |\n    f(\n      $X)\n"),
-                       ("a/y.yaml", "rules:\n  - id: b\n\n    pattern: g()\n    metadata:\n      id: a\n"),
+                       ("a/y.yaml", "rules: # a comment\n  - id: b\n\n    pattern: g()\n    metadata:\n      id: a\n"),
                        ("a/w.yaml", "rules:\n- message: m\n  id: 'b' # c\n- id: c\n  patterns:\n  - id: x\n"),
                        ("a/b/z.yaml", "rules:\n -\n    id: a\n"),
                        ("a/b/z.test.yaml", "rules:\n- id: fixture\n")):
@@ -113,6 +113,15 @@ def self_test():
                                    "    - id: a.a\n      pattern: |\n        f(\n          $X)\n"
                                    "    - id: a.y.b\n\n      pattern: g()\n      metadata:\n        id: a\n",
                    "a/b/rules.yaml": "rules:\n    -\n       id: a.b.a\n"}, got
+    # a second top-level key is still refused, a comment after `rules:` or not
+    with open(os.path.join(d, "a/x.yaml"), "w") as f:
+        f.write("rules: # c\n- id: a\nother: 1\n")
+    try:
+        bundle(d)
+    except SystemExit as e:
+        assert "not a single top-level `rules:` key" in str(e), e
+    else:
+        raise AssertionError("a second top-level key was accepted")
     print("rules-bundle self-test ok")
 
 
